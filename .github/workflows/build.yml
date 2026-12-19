@@ -1,0 +1,79 @@
+name: Build APK
+
+on:
+  push:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: "true"
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Prepare Android SDK
+        run: |
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-34" "build-tools;34.0.0" > /dev/null || true
+
+      - name: Set up Gradle 8.7
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.7'
+
+      - name: Build debug APK
+        id: build
+        run: |
+          fail() {
+            {
+              echo "## BUILD FAILED"
+              echo "$1"
+              echo '```'
+              echo "Repo files:"; ls -a | head -40
+              echo
+              tail -n 60 build.log 2>/dev/null
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+            echo "::error title=Build failed::$(echo "$1" | head -c 300)"
+            exit 1
+          }
+
+          # Find the project. If only a zip was uploaded, unpack it first.
+          F=$(find . -name settings.gradle.kts -not -path './.git/*' | head -1)
+          if [ -z "$F" ]; then
+            for Z in *.zip; do
+              [ -f "$Z" ] && echo "Unzipping $Z" && unzip -q -o "$Z" -d unpacked
+            done
+            F=$(find . -name settings.gradle.kts -not -path './.git/*' | head -1)
+          fi
+          [ -z "$F" ] && fail "settings.gradle.kts not found. Upload VolumeSlide.zip or the project files."
+
+          DIR=$(dirname "$F")
+          echo "Project folder: $DIR"
+          echo "dir=$DIR" >> "$GITHUB_OUTPUT"
+          cd "$DIR"
+          gradle assembleDebug --stacktrace > "$GITHUB_WORKSPACE/build.log" 2>&1 || {
+            cd "$GITHUB_WORKSPACE"
+            fail "Gradle failed. Last lines of the log are below."
+          }
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: VolumeSlide-apk
+          path: ${{ steps.build.outputs.dir }}/app/build/outputs/apk/debug/*.apk
+          if-no-files-found: error
